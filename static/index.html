@@ -1,0 +1,727 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Parsing Technique Analysis Toolkit</title>
+<style>
+    :root {
+        --bg: #0d1117;
+        --surface: #161b22;
+        --border: #30363d;
+        --text: #e6edf3;
+        --text-dim: #8b949e;
+        --accent: #58a6ff;
+        --accent2: #3fb950;
+        --accent3: #d29922;
+        --red: #f85149;
+        --font: 'Cascadia Code', 'Fira Code', 'JetBrains Mono', 'Consolas', monospace;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        background: var(--bg); color: var(--text); line-height: 1.5;
+    }
+    .header {
+        background: var(--surface); border-bottom: 1px solid var(--border);
+        padding: 16px 24px; display: flex; align-items: center; gap: 16px;
+    }
+    .header h1 { font-size: 20px; font-weight: 600; color: var(--accent); }
+    .header .subtitle { color: var(--text-dim); font-size: 13px; }
+    .container { max-width: 1400px; margin: 0 auto; padding: 20px; }
+
+    /* Tabs */
+    .tabs {
+        display: flex; gap: 2px; overflow-x: auto; background: var(--surface);
+        border: 1px solid var(--border); border-radius: 8px 8px 0 0; padding: 0 4px;
+    }
+    .tab {
+        padding: 10px 18px; cursor: pointer; font-size: 13px; font-weight: 500;
+        color: var(--text-dim); border-bottom: 2px solid transparent;
+        transition: all 0.15s; white-space: nowrap; user-select: none;
+    }
+    .tab:hover { color: var(--text); background: rgba(255,255,255,0.04); }
+    .tab.active { color: var(--accent); border-bottom-color: var(--accent); }
+    .tab-content { display: none; }
+    .tab-content.active { display: block; }
+
+    /* Panels */
+    .panel {
+        background: var(--surface); border: 1px solid var(--border);
+        border-top: none; border-radius: 0 0 8px 8px; padding: 20px;
+    }
+    .panel h2 { font-size: 16px; font-weight: 600; margin-bottom: 12px; color: var(--accent); }
+    .panel h3 { font-size: 14px; font-weight: 500; margin: 12px 0 8px; color: var(--text); }
+
+    /* Form elements */
+    textarea, input, select {
+        font-family: var(--font); font-size: 13px; background: var(--bg);
+        color: var(--text); border: 1px solid var(--border); border-radius: 6px;
+        padding: 10px 12px; width: 100%;
+    }
+    textarea:focus, input:focus, select:focus { outline: none; border-color: var(--accent); }
+    textarea { min-height: 160px; resize: vertical; tab-size: 4; }
+
+    button {
+        background: var(--accent); color: #fff; border: none; border-radius: 6px;
+        padding: 8px 20px; font-size: 13px; font-weight: 500; cursor: pointer;
+        transition: opacity 0.15s;
+    }
+    button:hover { opacity: 0.85; }
+    button.secondary { background: var(--border); color: var(--text); }
+    button.success { background: var(--accent2); }
+    button.danger { background: var(--red); }
+    .btn-group { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+
+    /* Tables */
+    .table-wrap {
+        overflow-x: auto; margin-top: 8px; font-family: var(--font); font-size: 12px;
+    }
+    .table-wrap table {
+        border-collapse: collapse; width: 100%; white-space: nowrap;
+    }
+    .table-wrap th, .table-wrap td {
+        border: 1px solid var(--border); padding: 6px 10px; text-align: center;
+    }
+    .table-wrap th { background: var(--bg); color: var(--accent); font-weight: 600; }
+    .table-wrap td { background: var(--surface); }
+    .table-wrap td.empty { color: var(--text-dim); }
+
+    /* Pre blocks (for trace, states) */
+    pre {
+        font-family: var(--font); font-size: 12px; background: var(--bg);
+        border: 1px solid var(--border); border-radius: 6px; padding: 14px;
+        overflow-x: auto; white-space: pre; line-height: 1.6;
+    }
+    .accepted { color: var(--accent2); font-weight: 700; }
+    .rejected { color: var(--red); font-weight: 700; }
+
+    /* Status / alerts */
+    .msg-box {
+        padding: 10px 14px; border-radius: 6px; font-size: 13px; margin: 8px 0;
+    }
+    .msg-info { background: rgba(88,166,255,0.12); border: 1px solid var(--accent); color: var(--accent); }
+    .msg-success { background: rgba(63,185,80,0.12); border: 1px solid var(--accent2); color: var(--accent2); }
+    .msg-error { background: rgba(248,81,73,0.12); border: 1px solid var(--red); color: var(--red); }
+
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+
+    /* Responsive */
+    @media (max-width: 800px) {
+        .grid-2 { grid-template-columns: 1fr; }
+        .tabs { flex-wrap: wrap; }
+        .tab { flex: 1 1 auto; text-align: center; }
+    }
+</style>
+</head>
+<body>
+
+<div class="header">
+    <h1>⬡ Parsing Toolkit</h1>
+    <span class="subtitle">LL(1) · LR(0) · SLR(1) · CLR(1) · LALR(1)</span>
+</div>
+
+<div class="container">
+    <!-- Tabs -->
+    <div class="tabs" id="tabBar">
+        <div class="tab active" data-tab="grammar">📄 Grammar</div>
+        <div class="tab" data-tab="details">ℹ️ Details</div>
+        <div class="tab" data-tab="firstfollow">📊 FIRST/FOLLOW</div>
+        <div class="tab" data-tab="parser">⚙️ Parser</div>
+        <div class="tab" data-tab="table">📋 Table</div>
+        <div class="tab" data-tab="states">🔷 States</div>
+        <div class="tab" data-tab="conflicts">⚠️ Conflicts</div>
+        <div class="tab" data-tab="validate">▶️ Validate</div>
+        <div class="tab" data-tab="compare">📊 Comparison</div>
+        <div class="tab" data-tab="save">💾 Save</div>
+    </div>
+
+    <!-- ======== TAB: Grammar ======== -->
+    <div class="tab-content active" id="tab-grammar">
+        <div class="panel">
+            <h2>Input Grammar</h2>
+            <p style="color:var(--text-dim);font-size:13px;margin-bottom:8px;">
+                Enter your CFG below. Supports <code>→</code> or <code>-&gt;</code>,
+                <code>|</code> for alternatives, <code>ε</code>/<code>e</code>/<code>#</code> for epsilon.
+            </p>
+            <label style="font-size:13px;color:var(--text-dim);display:block;margin-bottom:6px;">Preset Grammars:</label>
+            <select id="presetGrammarSelect" style="width:auto;min-width:300px;margin-bottom:10px;"
+                    onchange="loadPresetGrammar()">
+                <option value="arithmetic">Arithmetic Expressions (E → E + T | T, T → T * F | F, F → (E) | id)</option>
+                <option value="leftrec">Left-Recursive (E → E + E | E * E | id)</option>
+                <option value="dangling">Dangling Else (S → if E then S | if E then S else S | other)</option>
+                <option value="epsilon">Epsilon Productions (S → A B, A → a | ε, B → b | ε)</option>
+                <option value="nonslr1">Non-SLR(1) Grammar (S → A a | b A c | d c | b d a, A → d)</option>
+            </select>
+            <textarea id="grammarInput" spellcheck="false">E -> E + T | T
+T -> T * F | F
+F -> ( E ) | id</textarea>
+            <div class="btn-group">
+                <button onclick="loadGrammar()">Load Grammar</button>
+                <button class="secondary" onclick="document.getElementById('grammarInput').value=document.getElementById('grammarInput').defaultValue">Reset Default</button>
+            </div>
+            <div id="grammarStatus" class="msg-box" style="display:none"></div>
+        </div>
+    </div>
+
+    <!-- ======== TAB: Details ======== -->
+    <div class="tab-content" id="tab-details">
+        <div class="panel">
+            <h2>Grammar Details</h2>
+            <div id="detailsContent"><p style="color:var(--text-dim)">Load a grammar first.</p></div>
+        </div>
+    </div>
+
+    <!-- ======== TAB: FIRST/FOLLOW ======== -->
+    <div class="tab-content" id="tab-firstfollow">
+        <div class="panel">
+            <h2>FIRST &amp; FOLLOW Sets</h2>
+            <div class="btn-group">
+                <button onclick="loadFirstFollow()">Compute / Refresh</button>
+            </div>
+            <div id="ffContent"><p style="color:var(--text-dim)">Load a grammar and click "Compute".</p></div>
+        </div>
+    </div>
+
+    <!-- ======== TAB: Parser ======== -->
+    <div class="tab-content" id="tab-parser">
+        <div class="panel">
+            <h2>Select &amp; Build Parser</h2>
+            <div class="grid-2">
+                <div>
+                    <label style="font-size:13px;color:var(--text-dim);display:block;margin-bottom:6px;">Parsing Technique:</label>
+                    <select id="parserTypeSelect" style="width:auto;min-width:200px;">
+                        <option value="LL(1)">LL(1) — Predictive Parser</option>
+                        <option value="LR(0)">LR(0) — Simple LR</option>
+                        <option value="SLR(1)">SLR(1) — Simple LR with FOLLOW</option>
+                        <option value="CLR(1)">CLR(1) — Canonical LR(1)</option>
+                        <option value="LALR(1)" selected>LALR(1) — Look-Ahead LR</option>
+                    </select>
+                </div>
+                <div style="display:flex;align-items:end;">
+                    <button onclick="buildParser()">Build Parser</button>
+                </div>
+            </div>
+            <div id="parserStatus" class="msg-box" style="display:none"></div>
+        </div>
+    </div>
+
+    <!-- ======== TAB: Table ======== -->
+    <div class="tab-content" id="tab-table">
+        <div class="panel">
+            <h2>Parsing Table</h2>
+            <div class="btn-group">
+                <button onclick="loadTable()">Show Table</button>
+            </div>
+            <div id="tableContent" class="table-wrap" style="margin-top:12px;">
+                <p style="color:var(--text-dim)">Build a parser first.</p>
+            </div>
+        </div>
+    </div>
+
+    <!-- ======== TAB: States ======== -->
+    <div class="tab-content" id="tab-states">
+        <div class="panel">
+            <h2>LR Item States</h2>
+            <div class="btn-group">
+                <button onclick="loadStates()">Show States</button>
+            </div>
+            <div id="statesContent"><p style="color:var(--text-dim)">Build an LR parser first.</p></div>
+        </div>
+    </div>
+
+    <!-- ======== TAB: Conflicts ======== -->
+    <div class="tab-content" id="tab-conflicts">
+        <div class="panel">
+            <h2>Conflict Report</h2>
+            <div class="btn-group">
+                <button onclick="loadConflicts()">Show Conflicts</button>
+            </div>
+            <div id="conflictsContent"><p style="color:var(--text-dim)">Build a parser first.</p></div>
+        </div>
+    </div>
+
+    <!-- ======== TAB: Validate ======== -->
+    <div class="tab-content" id="tab-validate">
+        <div class="panel">
+            <h2>String Validation</h2>
+            <div class="grid-2">
+                <div>
+                    <label style="font-size:13px;color:var(--text-dim);display:block;margin-bottom:6px;">
+                        Input string (space-separated tokens, or raw characters):
+                    </label>
+                    <input id="validateInput" value="id + id * id" style="font-family:var(--font);"
+                           onkeydown="if(event.key==='Enter')validateString()">
+                </div>
+                <div style="display:flex;align-items:end;">
+                    <button onclick="validateString()">▶ Validate</button>
+                </div>
+            </div>
+            <div id="validateStatus" class="msg-box" style="display:none"></div>
+            <div id="validateContent" style="margin-top:12px;">
+                <p style="color:var(--text-dim)">Enter a string and click Validate.</p>
+            </div>
+        </div>
+    </div>
+
+    <!-- ======== TAB: Comparison ======== -->
+    <div class="tab-content" id="tab-compare">
+        <div class="panel">
+            <h2>Parser Comparison</h2>
+            <p style="color:var(--text-dim);font-size:13px;margin-bottom:8px;">
+                Builds all 5 parsers simultaneously and compares state counts, conflicts, and validation results.
+            </p>
+            <div style="display:flex;gap:8px;align-items:end;margin-bottom:12px;">
+                <div style="flex:1;">
+                    <label style="font-size:13px;color:var(--text-dim);display:block;margin-bottom:4px;">
+                        Input string (optional, to test all parsers):
+                    </label>
+                    <input id="compareInput" value="id + id * id" style="font-family:var(--font);"
+                           onkeydown="if(event.key==='Enter')runComparison()">
+                </div>
+                <div>
+                    <button onclick="runComparison()">▶ Run Full Comparison</button>
+                </div>
+            </div>
+            <div id="compareStatus" class="msg-box" style="display:none"></div>
+            <div id="compareContent" style="margin-top:12px;">
+                <p style="color:var(--text-dim)">Load a grammar and click "Run Full Comparison".</p>
+            </div>
+        </div>
+    </div>
+
+    <!-- ======== TAB: Save ======== -->
+    <div class="tab-content" id="tab-save">
+        <div class="panel">
+            <h2>Save Results</h2>
+            <p style="font-size:13px;color:var(--text-dim);margin-bottom:8px;">
+                Choose what to include and save to a text file.
+            </p>
+            <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px;">
+                <label><input type="checkbox" id="saveGrammar" checked> Grammar details</label>
+                <label><input type="checkbox" id="saveFF" checked> FIRST &amp; FOLLOW sets</label>
+                <label><input type="checkbox" id="saveTable" checked> Parsing table</label>
+                <label><input type="checkbox" id="saveConflicts" checked> Conflicts</label>
+                <label><input type="checkbox" id="saveTrace"> Last validation trace</label>
+            </div>
+            <div class="btn-group">
+                <button onclick="saveResults()">💾 Save to File</button>
+                <button class="secondary" onclick="saveResultsDownload()">⬇ Download</button>
+            </div>
+            <div id="saveStatus" class="msg-box" style="display:none"></div>
+        </div>
+    </div>
+</div>
+
+<script>
+// ── Tab switching ──
+document.querySelectorAll('.tab').forEach(tab => {
+    tab.addEventListener('click', () => {
+        document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+        document.querySelectorAll('.tab-content').forEach(t => t.classList.remove('active'));
+        tab.classList.add('active');
+        document.getElementById('tab-' + tab.dataset.tab).classList.add('active');
+    });
+});
+
+// ── Helpers ──
+function showMsg(id, text, type) {
+    const el = document.getElementById(id);
+    el.style.display = 'block';
+    el.className = 'msg-box msg-' + type;
+    el.textContent = text;
+}
+function hideMsg(id) {
+    document.getElementById(id).style.display = 'none';
+}
+function escHtml(s) {
+    const d = document.createElement('div');
+    d.textContent = s;
+    return d.innerHTML;
+}
+
+// ── API state ──
+let state = {
+    grammarLoaded: false,
+    parserBuilt: false,
+    parserType: null,
+    lastTrace: null,
+};
+
+async function api(path, opts = {}) {
+    const resp = await fetch(path, {
+        headers: { 'Content-Type': 'application/json', ...opts.headers },
+        ...opts,
+    });
+    if (!resp.ok) {
+        const err = await resp.json().catch(() => ({ detail: resp.statusText }));
+        throw new Error(err.detail || 'API error');
+    }
+    return resp.json();
+}
+
+// ── Preset Grammars ──
+const PRESET_GRAMMARS = {
+    arithmetic: `E -> E + T | T
+T -> T * F | F
+F -> ( E ) | id`,
+    leftrec: `E -> E + E | E * E | id`,
+    dangling: `S -> if E then S | if E then S else S | other`,
+    epsilon: `S -> A B
+A -> a | e
+B -> b | e`,
+    nonslr1: `S -> A a | b A c | d c | b d a
+A -> d`,
+};
+
+function loadPresetGrammar() {
+    const key = document.getElementById('presetGrammarSelect').value;
+    const grammar = PRESET_GRAMMARS[key];
+    if (grammar) {
+        document.getElementById('grammarInput').value = grammar;
+    }
+}
+
+// ── 1. Grammar ──
+async function loadGrammar() {
+    hideMsg('grammarStatus');
+    const text = document.getElementById('grammarInput').value;
+    try {
+        const data = await api('/api/grammar/load', {
+            method: 'POST',
+            body: JSON.stringify({ text }),
+        });
+        showMsg('grammarStatus', data.message, 'success');
+        state.grammarLoaded = true;
+        state.parserBuilt = false;
+        // auto-load details
+        loadDetails();
+    } catch (e) {
+        showMsg('grammarStatus', 'Error: ' + e.message, 'error');
+    }
+}
+
+// ── 2. Details ──
+async function loadDetails() {
+    const el = document.getElementById('detailsContent');
+    try {
+        const data = await api('/api/grammar');
+        let html = '<div class="grid-2">';
+        html += '<div><h3>Productions</h3><pre>';
+        data.productions.forEach((p, i) => { html += i + ': ' + escHtml(p) + '\n'; });
+        html += '</pre></div>';
+        html += '<div>';
+        html += '<h3>Start Symbol</h3><pre>' + escHtml(data.start_symbol) + '</pre>';
+        html += '<h3>Terminals</h3><pre>' + escHtml(data.terminals.join(', ')) + '</pre>';
+        html += '<h3>Non-Terminals</h3><pre>' + escHtml(data.non_terminals.join(', ')) + '</pre>';
+        html += '</div></div>';
+        el.innerHTML = html;
+    } catch (e) {
+        el.innerHTML = '<p class="msg-error">Error: ' + escHtml(e.message) + '</p>';
+    }
+}
+
+// ── 3. FIRST/FOLLOW ──
+async function loadFirstFollow() {
+    const el = document.getElementById('ffContent');
+    try {
+        const data = await api('/api/grammar/first-follow');
+        let html = '<div class="grid-2">';
+        html += '<div><h3>FIRST Sets</h3><pre>';
+        for (const [nt, set] of Object.entries(data.first)) {
+            html += 'FIRST(' + nt + ') = { ' + escHtml(set.join(', ')) + ' }\n';
+        }
+        html += '</pre></div>';
+        html += '<div><h3>FOLLOW Sets</h3><pre>';
+        for (const [nt, set] of Object.entries(data.follow)) {
+            html += 'FOLLOW(' + nt + ') = { ' + escHtml(set.join(', ')) + ' }\n';
+        }
+        html += '</pre></div></div>';
+        el.innerHTML = html;
+    } catch (e) {
+        el.innerHTML = '<p class="msg-error">Error: ' + escHtml(e.message) + '</p>';
+    }
+}
+
+// ── 4. Parser ──
+async function buildParser() {
+    hideMsg('parserStatus');
+    const ptype = document.getElementById('parserTypeSelect').value;
+    try {
+        const data = await api('/api/parser/build', {
+            method: 'POST',
+            body: JSON.stringify({ parser_type: ptype }),
+        });
+        showMsg('parserStatus', data.message, 'success');
+        state.parserBuilt = true;
+        state.parserType = ptype;
+    } catch (e) {
+        showMsg('parserStatus', 'Error: ' + e.message, 'error');
+    }
+}
+
+// ── 5. Table ──
+async function loadTable() {
+    const el = document.getElementById('tableContent');
+    try {
+        const data = await api('/api/parser/table');
+        // Parse tabulate grid-format tables into HTML
+        const text = data.table;
+        const lines = text.split('\n').filter(l => l.trim());
+        if (lines.length > 0 && lines[0].startsWith('+')) {
+            // tabulate grid format: convert to HTML table
+            let html = '<table>';
+            let inHead = true;
+            for (const line of lines) {
+                // Skip separator lines (+---+---)
+                if (line.startsWith('+') && line.endsWith('+')) {
+                    if (inHead && html.includes('<th')) {
+                        html += '</thead><tbody>';
+                        inHead = false;
+                    }
+                    continue;
+                }
+                // Skip empty lines
+                if (!line.startsWith('|')) continue;
+                // Split by | and extract cell content
+                const cells = [];
+                let cur = '';
+                for (let i = 1; i < line.length - 1; i++) {
+                    if (line[i] === '|') {
+                        cells.push(cur.trim());
+                        cur = '';
+                    } else {
+                        cur += line[i];
+                    }
+                }
+                if (cur.trim()) cells.push(cur.trim());
+                if (cells.length === 0) continue;
+                if (inHead) {
+                    html += '<tr>' + cells.map(c => '<th>' + escHtml(c) + '</th>').join('') + '</tr>';
+                } else {
+                    html += '<tr>' + cells.map(c => '<td>' + escHtml(c) + '</td>').join('') + '</tr>';
+                }
+            }
+            if (inHead) html += '</thead><tbody></tbody>';
+            else html += '</tbody>';
+            html += '</table>';
+            el.innerHTML = html;
+        } else {
+            // Fallback: pre-formatted text
+            el.innerHTML = '<pre>' + escHtml(text) + '</pre>';
+        }
+    } catch (e) {
+        el.innerHTML = '<p class="msg-error">Error: ' + escHtml(e.message) + '</p>';
+    }
+}
+
+// ── 6. States ──
+async function loadStates() {
+    const el = document.getElementById('statesContent');
+    try {
+        const data = await api('/api/parser/states');
+        el.innerHTML = '<pre>' + escHtml(data.lines.join('\n')) + '</pre>';
+    } catch (e) {
+        el.innerHTML = '<p class="msg-error">Error: ' + escHtml(e.message) + '</p>';
+    }
+}
+
+// ── 7. Conflicts ──
+async function loadConflicts() {
+    const el = document.getElementById('conflictsContent');
+    try {
+        const data = await api('/api/parser/conflicts');
+        if (data.conflict_count === 0) {
+            el.innerHTML = '<div class="msg-box msg-success">✅ No conflicts detected. The grammar is ' +
+                           state.parserType + '.</div>';
+        } else {
+            let html = '<div class="msg-box msg-error">⚠️ ' + data.conflict_count +
+                       ' conflict(s) detected.</div><pre>';
+            html += escHtml(data.lines.join('\n')) + '</pre>';
+            el.innerHTML = html;
+        }
+    } catch (e) {
+        el.innerHTML = '<p class="msg-error">Error: ' + escHtml(e.message) + '</p>';
+    }
+}
+
+// ── 8. Validate ──
+async function validateString() {
+    hideMsg('validateStatus');
+    const inputStr = document.getElementById('validateInput').value;
+    if (!inputStr.trim()) {
+        showMsg('validateStatus', 'Please enter an input string.', 'error');
+        return;
+    }
+    try {
+        const ptype = state.parserType || document.getElementById('parserTypeSelect').value;
+        const data = await api('/api/parser/validate', {
+            method: 'POST',
+            body: JSON.stringify({ input_string: inputStr, parser_type: ptype }),
+        });
+        state.lastTrace = data;
+
+        const el = document.getElementById('validateContent');
+        let html = '<div style="margin-bottom:8px;">';
+        html += '<strong>Tokens:</strong> [' + escHtml(data.tokens.join(', ')) + '] &nbsp;|&nbsp; ';
+        html += '<strong>Parser:</strong> ' + escHtml(data.parser_type) + ' &nbsp;|&nbsp; ';
+        html += '<strong>Result:</strong> ';
+        html += data.accepted
+            ? '<span class="accepted">✅ ACCEPTED</span>'
+            : '<span class="rejected">❌ REJECTED</span>';
+        html += '</div>';
+        html += '<pre>' + escHtml(data.trace_lines.join('\n')) + '</pre>';
+        el.innerHTML = html;
+    } catch (e) {
+        showMsg('validateStatus', 'Error: ' + e.message, 'error');
+    }
+}
+
+// ── 9. Comparison ──
+async function runComparison() {
+    hideMsg('compareStatus');
+    const inputStr = document.getElementById('compareInput').value.trim() || null;
+    try {
+        const data = await api('/api/parser/compare', {
+            method: 'POST',
+            body: JSON.stringify({ input_string: inputStr }),
+        });
+        const el = document.getElementById('compareContent');
+        const results = data.results;
+
+        let html = '<table style="border-collapse:collapse;width:100%;font-size:13px;">';
+        html += '<thead><tr style="background:var(--bg);">';
+        html += '<th style="border:1px solid var(--border);padding:8px;">Parser</th>';
+        html += '<th style="border:1px solid var(--border);padding:8px;">States</th>';
+        html += '<th style="border:1px solid var(--border);padding:8px;">Conflicts</th>';
+        html += '<th style="border:1px solid var(--border);padding:8px;">Conflict Types</th>';
+        if (inputStr) {
+            html += '<th style="border:1px solid var(--border);padding:8px;">Input Result</th>';
+        }
+        html += '</tr></thead><tbody>';
+
+        for (const r of results) {
+            const hasConflict = r.conflicts > 0;
+            const hasError = r.error;
+            const rowBg = hasError ? 'background:rgba(248,81,73,0.1);' :
+                          hasConflict ? 'background:rgba(210,153,34,0.08);' : '';
+            html += '<tr style="' + rowBg + '">';
+            html += '<td style="border:1px solid var(--border);padding:8px;"><strong>' + escHtml(r.parser_type) + '</strong></td>';
+            html += '<td style="border:1px solid var(--border);padding:8px;text-align:center;">' +
+                    (r.states !== null ? r.states : '<span style="color:var(--text-dim)">N/A</span>') + '</td>';
+            if (hasError) {
+                html += '<td style="border:1px solid var(--border);padding:8px;text-align:center;color:var(--red);" colspan="2">Error: ' + escHtml(r.error) + '</td>';
+                if (inputStr) {
+                    html += '<td style="border:1px solid var(--border);padding:8px;text-align:center;color:var(--text-dim);">—</td>';
+                }
+            } else {
+                const conflictBadge = hasConflict
+                    ? '<span style="color:var(--accent3);font-weight:600;">' + r.conflicts + ' ⚠</span>'
+                    : '<span style="color:var(--accent2);font-weight:600;">0 ✅</span>';
+                html += '<td style="border:1px solid var(--border);padding:8px;text-align:center;">' + conflictBadge + '</td>';
+                html += '<td style="border:1px solid var(--border);padding:8px;text-align:center;">' +
+                        (r.conflict_types && r.conflict_types.length > 0
+                            ? r.conflict_types.join(', ')
+                            : '<span style="color:var(--text-dim)">none</span>') + '</td>';
+                if (inputStr) {
+                    const acceptBadge = r.accepted
+                        ? '<span style="color:var(--accent2);font-weight:600;">✅ ACCEPTED</span>'
+                        : '<span style="color:var(--red);font-weight:600;">❌ REJECTED</span>';
+                    html += '<td style="border:1px solid var(--border);padding:8px;text-align:center;">' + acceptBadge + '</td>';
+                }
+            }
+            html += '</tr>';
+        }
+
+        html += '</tbody></table>';
+        el.innerHTML = html;
+        showMsg('compareStatus', 'Comparison complete — all 5 parsers evaluated.', 'success');
+    } catch (e) {
+        showMsg('compareStatus', 'Error: ' + e.message, 'error');
+    }
+}
+
+// ── 10. Save ──
+async function buildSaveContent() {
+    let parts = [];
+    try {
+        if (document.getElementById('saveGrammar').checked) {
+            const g = await api('/api/grammar');
+            parts.push('=== GRAMMAR ===\n' + g.lines.join('\n'));
+        }
+        if (document.getElementById('saveFF').checked) {
+            const ff = await api('/api/grammar/first-follow');
+            parts.push('=== FIRST & FOLLOW SETS ===\n' + ff.lines.join('\n'));
+        }
+        if (document.getElementById('saveTable').checked && state.parserBuilt) {
+            const t = await api('/api/parser/table');
+            parts.push('=== PARSING TABLE (' + state.parserType + ') ===\n' + t.table);
+        }
+        if (document.getElementById('saveConflicts').checked && state.parserBuilt) {
+            const c = await api('/api/parser/conflicts');
+            parts.push('=== CONFLICTS ===\n' + c.lines.join('\n'));
+        }
+        if (document.getElementById('saveTrace').checked && state.lastTrace) {
+            parts.push('=== VALIDATION TRACE ===\nParser: ' + state.lastTrace.parser_type +
+                       '\nTokens: ' + state.lastTrace.tokens.join(' ') +
+                       '\nResult: ' + (state.lastTrace.accepted ? 'ACCEPTED' : 'REJECTED') +
+                       '\n' + state.lastTrace.trace_lines.join('\n'));
+        }
+    } catch (e) {
+        parts.push('Error collecting data: ' + e.message);
+    }
+    return parts.join('\n\n');
+}
+
+async function saveResults() {
+    hideMsg('saveStatus');
+    try {
+        const content = await buildSaveContent();
+        const data = await api('/api/save', {
+            method: 'POST',
+            body: JSON.stringify({ content, filename: 'parsing_analysis.txt' }),
+        });
+        showMsg('saveStatus', data.message, 'success');
+    } catch (e) {
+        showMsg('saveStatus', 'Error: ' + e.message, 'error');
+    }
+}
+
+async function saveResultsDownload() {
+    hideMsg('saveStatus');
+    try {
+        const content = await buildSaveContent();
+        const blob = new Blob([content], { type: 'text/plain' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'parsing_analysis.txt';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        showMsg('saveStatus', 'Download started.', 'success');
+    } catch (e) {
+        showMsg('saveStatus', 'Error: ' + e.message, 'error');
+    }
+}
+
+// ── Auto-load on page load ──
+window.addEventListener('DOMContentLoaded', async () => {
+    try {
+        const text = document.getElementById('grammarInput').value;
+        const data = await api('/api/grammar/load', {
+            method: 'POST',
+            body: JSON.stringify({ text }),
+        });
+        state.grammarLoaded = true;
+        console.log('Auto-loaded demo grammar:', data.message);
+        loadDetails();
+    } catch (e) {
+        console.warn('Auto-load grammar failed:', e.message);
+    }
+});
+</script>
+
+</body>
+</html>

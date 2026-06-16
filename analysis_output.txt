@@ -1,0 +1,233 @@
+================================================================================
+HOW THE PARSER TAB WORKS (After FIRST/FOLLOW)
+================================================================================
+
+When you click "Build Parser" in the Parser tab, here is the exact
+step-by-step process that happens internally for each parser type:
+
+================================================================================
+1. LL(1) — Predictive Parser
+================================================================================
+
+Step 1: Compute FIRST sets for all non-terminals
+Step 2: Compute FOLLOW sets for all non-terminals
+
+Step 3: Build the LL(1) Parsing Table (M table)
+  - This is a 2D table: rows = non-terminals, columns = terminals + $
+  - For EACH production A -> alpha:
+      For each terminal t in FIRST(alpha):
+        Place "A -> alpha" in M[A, t]
+      If alpha is nullable (epsilon in FIRST(alpha)):
+        For each t in FOLLOW(A):
+          Place "A -> alpha" in M[A, t]
+
+  - While filling, if M[A, t] already has a production, that's a CONFLICT:
+      First/First conflict  = two productions share same FIRST terminal
+      First/Follow conflict = nullable production's FIRST overlaps FOLLOW
+
+Step 4: Display
+  - States shown: N/A  (LL(1) doesn't have states — it's table-driven)
+  - The table is shown in the "Table" tab as M[NonTerminal, Terminal]
+
+Example for E -> E + T | T:
+  M[E, id] = "E -> T"   (FIRST(T) = {id})
+  M[E, +]  = "E -> E + T ... wait, FIRST(E+T) = {id}, not +
+
+Actually for E -> E + T | T:
+  FIRST(E) = {id, (} (left-recursive — but after elimination)
+  Actually the code computes FIRST differently for left-recursive grammars
+  using fixed-point iteration until convergence.
+
+================================================================================
+2. LR(0) — LR(0) Parser
+================================================================================
+
+Step 1: Augment the grammar
+  - Add S' -> S (new start symbol)
+  Example: E' -> E
+           E -> E + T | T
+           T -> T * F | F
+           F -> ( E ) | id
+
+Step 2: Build the LR(0) canonical collection (states)
+  - Each state is a SET of LR(0) items
+  - An LR(0) item = a production with a DOT somewhere
+    Example: E -> E . + T   (dot before + means: we've seen "E", waiting for "+")
+             E -> E + T .   (dot at end = this is a REDUCE item)
+
+  - Start state = CLOSURE({[E' -> .E]})
+    CLOSURE adds all items for non-terminals after the dot:
+      State 0: [E' -> .E]
+               [E -> .E + T]
+               [E -> .T]
+               [T -> .T * F]
+               [T -> .F]
+               [F -> .( E )]
+               [F -> .id]
+
+  - GOTO = moving the dot past a symbol:
+    GOTO(State 0, id) = CLOSURE({[F -> id .]}) = State 5 (reduce item)
+
+  - This repeats until no new states can be created
+
+Step 3: Build ACTION and GOTO tables
+  - ACTION[state, terminal]:
+      shift sN  = from this state, on this terminal, go to state N
+      reduce rN = reduce by production N
+      acc       = accept (S' -> S . reached)
+  - GOTO[state, non-terminal] = next state after reducing to that NT
+
+  - LR(0) SPECIAL: reduce actions are placed for ALL terminals.
+    If state 5 has [F -> id .], then:
+      ACTION[5, +] = r3 (reduce by F -> id)
+      ACTION[5, *] = r3
+      ACTION[5, )] = r3
+      ACTION[5, $] = r3
+    This causes MANY conflicts because every reduce item fights with
+    shift items on every terminal.
+
+Step 4: Conflict detection
+  - If ACTION[state, t] gets BOTH a shift (sN) and a reduce (rN):
+      Shift/Reduce conflict
+  - If ACTION[state, t] gets TWO different reduces (rN and rM):
+      Reduce/Reduce conflict
+
+What "States = 12" means:
+  The LR(0) algorithm created 12 unique item sets (states). Each state
+  represents a different position in the parsing process.
+
+What "Conflicts = 2" means:
+  During table construction, 2 table cells had multiple conflicting
+  actions (e.g., both shift and reduce). These are reported so you
+  know the grammar may not be LR(0).
+
+================================================================================
+3. SLR(1) — Simple LR with FOLLOW
+================================================================================
+
+Same as LR(0) EXCEPT in step 3:
+  Instead of placing reduce on ALL terminals, it places reduce ONLY
+  on terminals in FOLLOW(A):
+    If [A -> alpha .] in state:
+      For each t in FOLLOW(A):
+        ACTION[state, t] = reduce by A -> alpha
+
+  This resolves many LR(0) conflicts. Example:
+    If FOLLOW(E) = {+, ), $}, then reduce for E is only placed on
+    +, ), $ — not on id, (, etc.
+
+12 states, 0 conflicts means:
+  The grammar is SLR(1) — the FOLLOW restriction eliminated all
+  conflicts that were present in LR(0).
+
+================================================================================
+4. CLR(1) — Canonical LR(1)
+================================================================================
+
+Step 2 changes: Items now carry LOOKAHEAD
+  - LR(1) item = [A -> alpha . beta, lookahead]
+  - lookahead is a specific terminal (not the whole FOLLOW set)
+  - CLOSURE propagates lookahead through FIRST sets
+
+Example:
+  [E' -> .E, $]  (initial item, lookahead = $)
+  CLOSURE adds: [E -> .E + T, $]
+                [E -> .T, $]
+                [T -> .T * F, $/+]
+                     ^ lookahead = first($) = $ and first(+ T $) = +
+                [T -> .F, $/+]
+                [F -> .( E ), $/+]
+                [F -> .id, $/+]
+
+  Each item carries its OWN lookahead, so the same production with
+  different lookaheads creates DIFFERENT items → more states.
+
+Step 3: Reduce only on the item's specific lookahead
+  If [F -> id ., $] is in state, only ACTION[state, $] = reduce
+  If [F -> id ., +] is in different state, only ACTION[other_state, +] = reduce
+
+22 states means:
+  CLR(1) created 22 states (vs LR(0)'s 12) because lookahead splitting
+  creates distinct items.
+
+================================================================================
+5. LALR(1) — Look-Ahead LR(1)
+================================================================================
+
+Step 1: Build the full LR(1) collection (same as CLR(1))
+Step 2: MERGE states with the same LR(0) CORE
+  - The "core" = the LR(0) items (ignoring lookahead)
+  - States that differ ONLY in lookaheads get merged
+  - Lookaheads from all merged states are COMBINED (union)
+Step 3: Remap GOTO table to merged state indices
+
+12 states (merged), 0 conflicts:
+  LALR(1) merged the 22 CLR(1) states back down to 12 (same as LR(0)).
+  Merging may introduce new Reduce/Reduce conflicts (if two different
+  reduce items with different lookaheads get merged), but NOT
+  Shift/Reduce conflicts.
+
+================================================================================
+WHAT "STATES" REPRESENTS
+================================================================================
+
+For LR parsers, states = the number of item sets in the canonical
+collection. Each state corresponds to a position in the parsing
+automaton. More states means:
+  + More precise parsing decisions (better lookahead tracking)
+  - Larger parsing tables (more memory)
+  - Slower table construction
+
+Typical state counts for the arithmetic grammar E -> E+T | T, T -> T*F | F:
+  LR(0):   12 states
+  SLR(1):  12 states  (uses same LR(0) automaton)
+  CLR(1):  22 states  (lookahead creates 10 extra states)
+  LALR(1): 12 states  (merged back down from 22)
+
+================================================================================
+WHAT "CONFLICTS" REPRESENTS
+================================================================================
+
+Conflicts mean the parser cannot decide which action to take for
+certain (state, input) combinations:
+
+  Shift/Reduce (S/R):
+    Parser doesn't know whether to shift (read next token) or reduce
+    (apply a production rule). Example: in the dangling-else, after
+    seeing "if E then S", should it shift "else" or reduce "S"?
+
+  Reduce/Reduce (R/R):
+    Parser has two different production rules to apply for the same
+    (state, input). Usually indicates a grammar design problem.
+
+  First/First (LL(1) only):
+    Two productions for the same non-terminal start with the same terminal.
+    Example: E -> T + E | T  — both start with T's FIRST set {id, (}.
+
+  First/Follow (LL(1) only):
+    A nullable production's FIRST overlaps with its FOLLOW set.
+    Example: A -> epsilon with M[A, b] both from FIRST and FOLLOW.
+
+================================================================================
+PARSER TAB BEHAVIOR SUMMARY
+================================================================================
+
+| Parser  | States Shown | What "Build" Does                                    |
+|---------|--------------|------------------------------------------------------|
+| LL(1)   | N/A          | Computes FIRST/FOLLOW, builds M[NT][T] table,        |
+|         |              | detects First/First & First/Follow conflicts         |
+| LR(0)   | 12           | Builds LR(0) item sets, ACTION/GOTO tables,          |
+|         |              | detects S/R & R/R conflicts (ALL terminals reduce)   |
+| SLR(1)  | 12           | Same LR(0) states + FOLLOW-restricted reduce,        |
+|         |              | detects remaining S/R & R/R conflicts                |
+| CLR(1)  | 22           | Builds LR(1) item sets with lookahead,               |
+|         |              | detects S/R & R/R (most precise)                     |
+| LALR(1) | 12           | Builds LR(1) then merges by core,                    |
+|         |              | detects S/R & R/R (may add R/R from merging)         |
+
+After building, you can:
+  - Table tab: see the ACTION/GOTO or M table
+  - States tab: see the actual LR item sets
+  - Conflicts tab: see detailed conflict descriptions
+  - Validate tab: test input strings against the parser
+================================================================================

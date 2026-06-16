@@ -1,0 +1,585 @@
+================================================================================
+                    IMPLEMENTATION AND ANALYSIS OF
+                       PARSING TECHNIQUES
+================================================================================
+
+                              REPORT
+
+                    Compiler Construction - CLO 4
+================================================================================
+
+
+TABLE OF CONTENTS
+--------------------------------------------------------------------------------
+  1. Introduction
+  2. LL(1) Predictive Parsing
+  3. LR(0) Parsing
+  4. SLR(1) Parsing
+  5. CLR(1) Parsing
+  6. LALR(1) Parsing
+  7. Comparative Analysis
+  8. Practical Applications
+  9. Conclusion
+================================================================================
+
+
+1. INTRODUCTION
+================================================================================
+
+Parsing (or syntax analysis) is the second phase of a compiler, following
+lexical analysis. It takes a stream of tokens from the lexer and determines
+whether the token stream conforms to the grammar of the programming language.
+The output of parsing is a parse tree (or abstract syntax tree) that represents
+the syntactic structure of the source code.
+
+Parsing techniques are broadly classified into two categories:
+
+  A. Top-Down Parsing:
+     - Constructs the parse tree from the root (start symbol) towards the leaves
+       (tokens).
+     - Examples: Recursive descent, LL(1) predictive parsing.
+     - Intuitive and easy to implement by hand.
+
+  B. Bottom-Up Parsing:
+     - Constructs the parse tree from the leaves (tokens) towards the root
+       (start symbol).
+     - Examples: LR(0), SLR(1), CLR(1), LALR(1).
+     - More powerful than top-down methods; can handle a larger class of
+       grammars.
+
+This report analyzes five parsing techniques: LL(1), LR(0), SLR(1), CLR(1),
+and LALR(1). For each technique we describe its construction, algorithm,
+strengths, limitations, and practical applications. A comparative analysis at
+the end highlights the trade-offs among them.
+
+
+================================================================================
+2. LL(1) PREDICTIVE PARSING
+================================================================================
+
+2.1 Overview
+--------------------------------------------------------------------------------
+LL(1) is a top-down, predictive parsing technique. "LL" stands for:
+  - Left-to-right scan of input,
+  - Leftmost derivation.
+The "(1)" means one token of lookahead is used to make parsing decisions.
+
+LL(1) parsers are table-driven: a parsing table M[NonTerminal, Terminal] maps
+each (non-terminal, lookahead) pair to a production choice. The parser uses a
+stack that initially contains the start symbol. At each step it pops the top of
+the stack; if it is a terminal it matches the input, if it is a non-terminal it
+consults the table to determine which production to apply.
+
+2.2 Construction
+--------------------------------------------------------------------------------
+Step 1: Compute FIRST sets.
+  - FIRST(X) is the set of terminals that can begin strings derived from X.
+  - For a terminal a: FIRST(a) = {a}.
+  - For a non-terminal A: FIRST(A) = union of FIRST(rhs) for all A -> rhs.
+  - If A -> epsilon, add epsilon to FIRST(A).
+
+Step 2: Compute FOLLOW sets.
+  - FOLLOW(A) is the set of terminals that can appear immediately to the right
+    of A in some sentential form.
+  - Add $ (end marker) to FOLLOW(S), where S is the start symbol.
+  - For a production A -> alpha B beta:
+      Add FIRST(beta) - {epsilon} to FOLLOW(B).
+      If epsilon in FIRST(beta), add FOLLOW(A) to FOLLOW(B).
+
+Step 3: Build the LL(1) parsing table.
+  - For each production A -> alpha:
+      For each t in FIRST(alpha) - {epsilon}:
+        M[A, t] = A -> alpha.
+      If epsilon in FIRST(alpha):
+        For each t in FOLLOW(A):
+          M[A, t] = A -> alpha.
+
+Step 4: Detect conflicts.
+  - First/First conflict: Two productions for the same non-terminal have
+    overlapping FIRST sets.
+  - First/Follow conflict: A nullable production's FIRST set overlaps with
+    the FOLLOW set of its left-hand side.
+
+2.3 Algorithm (Stack-Based)
+--------------------------------------------------------------------------------
+  stack = [$] + [start_symbol]
+  input = tokens + [$]
+
+  while stack is not empty:
+    top = stack.pop()
+    current = input[0]
+
+    if top == current:            # Match
+      input.pop()
+    elif top is non-terminal:     # Predict
+      prod = M[top, current]
+      push prod.rhs in reverse
+    elif top == $ and current == $:
+      ACCEPT
+    else:
+      REJECT
+
+2.4 Strengths
+--------------------------------------------------------------------------------
+  + Simple, efficient (linear time O(n)).
+  + Easy to debug and implement by hand.
+  + Produces clear, predictive error messages.
+  + Table is compact (|NT| x |T|).
+
+2.5 Limitations
+--------------------------------------------------------------------------------
+  - Cannot handle left-recursive grammars (must be eliminated first).
+  - Requires left-factoring for common prefixes.
+  - Smallest class of all five techniques; many practical grammars are not
+    LL(1).
+  - No epsilon handling in FIRST causes First/Follow conflicts.
+
+2.6 Conflicts
+--------------------------------------------------------------------------------
+  First/First:
+    Occurs when A -> alpha | beta and FIRST(alpha) and FIRST(beta) share a
+    common terminal. Example: E -> T + E | T (FIRST of both is {id, (}).
+
+  First/Follow:
+    Occurs when A -> epsilon and a terminal in FIRST(A) also appears in
+    FOLLOW(A). Example: S -> a A, A -> b | epsilon gives FOLLOW(A) = {$, b}
+    which conflicts with FIRST(b) in the epsilon entry.
+
+
+================================================================================
+3. LR(0) PARSING
+================================================================================
+
+3.1 Overview
+--------------------------------------------------------------------------------
+LR(0) is the simplest bottom-up LR parsing technique. "LR" stands for:
+  - Left-to-right scan,
+  - Rightmost derivation (in reverse).
+"(0)" means zero tokens of lookahead — reduce actions are placed for ALL
+terminals regardless of context.
+
+LR(0) parsers consist of:
+  - A canonical collection of LR(0) items (states),
+  - An ACTION table mapping (state, terminal) to shift/reduce/accept,
+  - A GOTO table mapping (state, non-terminal) to next state.
+
+3.2 Construction
+--------------------------------------------------------------------------------
+Step 1: Augment the grammar.
+  - Add S' -> S where S is the original start symbol.
+
+Step 2: Compute the LR(0) items.
+  - An LR(0) item is a production with a dot marker: A -> alpha.beta
+    The dot indicates how much of the production has been seen.
+
+Step 3: Build the canonical collection.
+  - CLOSURE(I): Start with I, then for each [A -> alpha.Bbeta] in I, add all
+    [B -> .gamma] to I.
+  - GOTO(I, X): CLOSURE({[A -> alphaX.beta] | [A -> alpha.Xbeta] in I}).
+  - Start state: CLOSURE({[S' -> .S]}).
+  - Repeatedly compute GOTO for each symbol until no new states are found.
+
+Step 4: Build ACTION and GOTO tables.
+  - For each state i and each item [A -> alpha.] in the state:
+      If A != S': add "reduce by A -> alpha" to ACTION[i, t] for ALL
+                  terminals t (LR(0) behavior).
+      If A == S': add "accept" to ACTION[i, $].
+  - For each item [A -> alpha.aBeta] where a is a terminal:
+      If GOTO(i, a) = j, add "shift j" to ACTION[i, a].
+  - For each item [A -> alpha.BBeta] where B is a non-terminal:
+      If GOTO(i, B) = j, set GOTO[i, B] = j.
+
+3.3 Algorithm (Stack-Based, general LR)
+--------------------------------------------------------------------------------
+  stack = [0]
+  input = tokens + [$]
+
+  while True:
+    state = stack.top()
+    token = input[0]
+    action = ACTION[state, token]
+
+    if action == 'sn':        # Shift to state n
+      push(token); push(n); advance input
+    elif action == 'rn':      # Reduce by production n
+      pop 2 * |rhs| symbols; top = stack.top()
+      push(lhs); push(GOTO[top, lhs])
+    elif action == 'acc':     # Accept
+      ACCEPT
+    else:
+      REJECT
+
+3.4 Strengths
+--------------------------------------------------------------------------------
+  + Foundation for all LR parsers (SLR, CLR, LALR build upon it).
+  + Simple construction.
+  + Quick to build and small number of states.
+
+3.5 Limitations
+--------------------------------------------------------------------------------
+  - Very weak — places reduce actions on EVERY terminal.
+  - Extremely prone to Shift/Reduce and Reduce/Reduce conflicts.
+  - Rarely useful in practice for realistic grammars.
+
+3.6 Conflicts
+--------------------------------------------------------------------------------
+  Shift/Reduce (S/R):
+    A state contains both a shift item [A -> alpha.aBeta] and a reduce item
+    [B -> gamma.] on the same terminal a.
+
+  Reduce/Reduce (R/R):
+    A state contains two different reduce items [A -> alpha.] and
+    [B -> beta.] on the same terminal.
+
+
+================================================================================
+4. SLR(1) PARSING
+================================================================================
+
+4.1 Overview
+--------------------------------------------------------------------------------
+SLR(1) (Simple LR with 1 token lookahead) is a refinement of LR(0) that uses
+FOLLOW sets to decide reduce actions. It inherits the LR(0) automaton (same
+states and state transitions) but restricts reductions: a reduce action for
+A -> alpha is placed in ACTION[state, t] only if t is in FOLLOW(A).
+
+This simple change resolves many (but not all) of the conflicts present in
+LR(0) parsers.
+
+4.2 Construction
+--------------------------------------------------------------------------------
+  Step 1: Build the LR(0) canonical collection (same as LR(0)).
+  Step 2: Compute FIRST and FOLLOW sets (same as LL(1) computation).
+  Step 3: Build ACTION and GOTO tables:
+    - For each state i and item [A -> alpha.] in the state:
+        If A != S':
+          For each t in FOLLOW(A):
+            ACTION[i, t] = "reduce by A -> alpha"
+        If A == S': ACTION[i, $] = "accept"
+    - Shift and GOTO entries: same as LR(0).
+
+  The key difference from LR(0) is that reduce actions are restricted to
+  terminals in FOLLOW(A) rather than ALL terminals.
+
+4.3 Strengths
+--------------------------------------------------------------------------------
+  + Same number of states as LR(0) — small tables.
+  + Resolves many LR(0) conflicts via FOLLOW restriction.
+  + Significantly more powerful than LR(0) with minimal extra computation.
+  + Easy add-on to an existing LR(0) implementation.
+
+4.4 Limitations
+--------------------------------------------------------------------------------
+  - Not all LR(0) conflicts are resolvable by FOLLOW.
+  - Fails on grammars where lookahead beyond FOLLOW is needed.
+  - Weakest LR(1) variant; CLR(1) resolves all SLR(1) conflicts.
+
+4.5 Conflicts
+--------------------------------------------------------------------------------
+  SLR(1) may still have S/R and R/R conflicts. These arise when a state has a
+  reduce item for A -> alpha, and a shift/reduce item on a terminal that also
+  belongs to FOLLOW(A). This occurs in non-SLR(1) grammars where the shift
+  action is valid but the reduce is not, yet FOLLOW says reduce is possible.
+
+
+================================================================================
+5. CLR(1) PARSING (CANONICAL LR)
+================================================================================
+
+5.1 Overview
+--------------------------------------------------------------------------------
+CLR(1) (Canonical LR(1)) is the most powerful LR parsing technique. It uses
+LR(1) items of the form [A -> alpha.beta, a] where 'a' is a specific lookahead
+terminal. Each item carries its own lookahead, which is propagated through the
+closure and goto computations. This gives the most precise conflict detection.
+
+5.2 Construction
+--------------------------------------------------------------------------------
+  Step 1: Augment the grammar.
+  Step 2: Compute FIRST sets.
+  Step 3: Build the LR(1) canonical collection:
+    - Items are [A -> alpha.beta, lookahead].
+    - CLOSURE(I):
+        For each [A -> alpha.Bbeta, a] in I:
+          For each production B -> gamma:
+            For each b in FIRST(beta a):
+              Add [B -> .gamma, b].
+    - GOTO(I, X):
+        CLOSURE({[A -> alphaX.beta, a] | [A -> alpha.Xbeta, a] in I}).
+    - Start: CLOSURE({[S' -> .S, $]}).
+  Step 4: Build ACTION and GOTO tables:
+    - Reduce actions are placed ONLY for the specific lookahead terminal of
+      each item (not the entire FOLLOW set).
+    - Shift and GOTO: same principle as LR(0), but on LR(1) items.
+
+5.3 Strengths
+--------------------------------------------------------------------------------
+  + Most powerful LR technique — accepts all LR(1) grammars.
+  + Zero conflicts for any LR(1) grammar.
+  + Precise lookahead propagation catches all S/R and R/R conflicts.
+
+5.4 Limitations
+--------------------------------------------------------------------------------
+  - State explosion: CLR(1) can have 2-10x more states than LR(0).
+  - Large parsing tables consume significant memory.
+  - Construction is slower due to more states and lookahead propagation.
+  - Impractical for large programming language grammars.
+
+5.5 Conflicts
+--------------------------------------------------------------------------------
+  In theory, an LR(1) grammar has no conflicts in the CLR(1) table. Conflicts
+  only occur if the grammar is not LR(1). In practice, CLR(1) reveals the
+  smallest possible set of genuine grammar ambiguities.
+
+
+================================================================================
+6. LALR(1) PARSING (LOOK-AHEAD LR)
+================================================================================
+
+6.1 Overview
+--------------------------------------------------------------------------------
+LALR(1) (Look-Ahead LR(1)) is a practical compromise between SLR(1) and
+CLR(1). It starts with the full CLR(1) collection and then merges states that
+have the same LR(0) core (kernel). This reduces the state count to exactly the
+same as LR(0)/SLR(1) while preserving most of the lookahead precision of
+CLR(1).
+
+LALR(1) is the most widely used LR variant — it powers Yacc, Bison, and many
+production compilers.
+
+6.2 Construction
+--------------------------------------------------------------------------------
+  Step 1: Build the full LR(1) collection (same as CLR(1)).
+  Step 2: Group states by their LR(0) core:
+    - The "core" of an LR(1) state is the set of LR(0) items obtained by
+      stripping all lookaheads.
+    - States sharing the same core are merged into one state.
+  Step 3: In the merged state, each LR(0) item gets the union of all
+          lookaheads from the original LR(1) states.
+  Step 4: Remap the GOTO table to reflect merged state indices.
+  Step 5: Build ACTION and GOTO tables from the merged states.
+
+  Critical property: Because merged states have the same GOTO behavior (same
+  core), the GOTO mapping remains deterministic after merging.
+
+6.3 Strengths
+--------------------------------------------------------------------------------
+  + Same number of states as LR(0) — compact tables.
+  + Almost as powerful as CLR(1) — accepts nearly all LR(1) grammars.
+  + Practical for real programming languages (C, Java, etc.).
+  + Used in industry-standard parser generators (Yacc, Bison, PLY).
+
+6.4 Limitations
+--------------------------------------------------------------------------------
+  - Merging can introduce new Reduce/Reduce conflicts that did not exist in the
+    CLR(1) collection. This happens when two different lookaheads for distinct
+    reduce items get merged into the same cell.
+  - Less precise than CLR(1) for certain unusual grammar constructs.
+  - Cannot detect Shift/Reduce conflicts that CLR(1) would detect
+    (S/R conflicts are never introduced by merging).
+
+6.5 Conflicts
+--------------------------------------------------------------------------------
+  LALR(1) may have:
+  - Reduce/Reduce conflicts introduced by state merging:
+    State A: [A -> alpha., a]  and  State B: [B -> beta., b]
+    If A and B share the same core, they merge to [A -> alpha., a/b] and
+    [B -> beta., a/b], causing ACTION[state, a] to have two reduce actions.
+  - S/R conflicts carried over from the LR(1) collection (cannot be introduced
+    by merging itself).
+
+
+================================================================================
+7. COMPARATIVE ANALYSIS
+================================================================================
+
+7.1 Grammar Class Hierarchy
+--------------------------------------------------------------------------------
+The five techniques accept grammars in a strict hierarchy:
+
+           ALL CFGs
+              |
+           CLR(1)   <-- Most powerful, largest state tables
+           /     \
+       LALR(1)   (not shown: some grammars are LR(1) but not LALR(1))
+          |
+        SLR(1)
+          |
+        LR(0)
+          |
+        LL(1)     <-- Least powerful
+
+  LL(1)  subset of  LR(0)  subset of  SLR(1)  subset of  LALR(1)  subset of  CLR(1)
+  (with left recursion eliminated and left factoring applied)
+
+7.2 Comparison Table
+--------------------------------------------------------------------------------
++------------------+----------+-----------+-----------+--------------------+------------------+
+| Technique        | States   | Lookahead| Conflicts  | Table Size         | Construction     |
+|                  | (approx) | Precision| Detected  |                    | Complexity       |
++------------------+----------+-----------+-----------+--------------------+------------------+
+| LL(1)            | N/A      | 1 token   | First/First| |NT| x |T|         | O(n) where n =   |
+|                  | (not LR) |           | First/Follow|                  | grammar size     |
++------------------+----------+-----------+-----------+--------------------+------------------+
+| LR(0)            | Lowest   | None      | S/R, R/R  | |states| x |T|     | O(n) items       |
+|                  |          |           | (many)    | + |states| x |NT|  |                  |
++------------------+----------+-----------+-----------+--------------------+------------------+
+| SLR(1)           | Same as  | FOLLOW    | S/R, R/R  | |states| x |T|     | LR(0) + FIRST/   |
+|                  | LR(0)    | sets only | (fewer)   | + |states| x |NT|  | FOLLOW compute   |
++------------------+----------+-----------+-----------+--------------------+------------------+
+| CLR(1)           | Highest  | Per-item  | S/R, R/R  | |states| x |T|     | O(n^2) items     |
+|                  | (2-10x LR0)| lookahead| (fewest) | + |states| x |NT|  | with lookahead   |
++------------------+----------+-----------+-----------+--------------------+------------------+
+| LALR(1)          | Same as  | Merged    | S/R, R/R  | |states| x |T|     | LR(1) build  +   |
+|                  | LR(0)    | lookahead | (may add  | + |states| x |NT|  | core merging     |
+|                  |          |           |  R/R)    |                    |                  |
++------------------+----------+-----------+-----------+--------------------+------------------+
+
+7.3 Conflict Resolution Power
+--------------------------------------------------------------------------------
+  Technique     How it resolves conflicts
+  ------------------------------------------------------------------
+  LL(1)         Requires grammar to be LL(1) — conflicts mean the grammar
+                is not LL(1). Must rewrite grammar (left recursion elim,
+                left factoring).
+
+  LR(0)         No resolution — places reduce on ALL terminals.
+                Nearly all practical grammars have conflicts.
+
+  SLR(1)        Uses FOLLOW sets to restrict reduce placements.
+                Resolves many LR(0) S/R conflicts but not all.
+
+  CLR(1)        Uses per-item lookahead for exact conflict detection.
+                Resolves all conflicts for LR(1) grammars.
+
+  LALR(1)       Near-CLR(1) precision but may introduce R/R conflicts
+                via state merging that CLR(1) would not have.
+
+7.4 Example: Grammars that expose differences
+--------------------------------------------------------------------------------
+  Grammar that is SLR(1) but not LL(1):
+    S -> a A a | b A b | a B b | b B a
+    A -> x
+    B -> x
+    (LL(1) fails due to common prefixes; LR variants succeed)
+
+  Grammar that is CLR(1) but not LALR(1):
+    S -> A a | B b | a B | b A
+    A -> a
+    B -> a
+    (LALR(1) merging introduces Reduce/Reduce conflict on lookahead $)
+
+  Grammar that is LALR(1) but not SLR(1):
+    S -> A a | B a | c
+    A -> a
+    B -> a
+    (SLR(1) has S/R conflict; LALR(1) resolves it via lookahead)
+
+
+================================================================================
+8. PRACTICAL APPLICATIONS
+================================================================================
+
+8.1 LL(1) Parsing
+--------------------------------------------------------------------------------
+  - Hand-written recursive-descent parsers (many production compilers for
+    Pascal, Modula-2, and early C compilers).
+  - Teaching tool for understanding top-down parsing.
+  - Simple expression evaluators and configuration file parsers.
+  - JSON/YAML subset parsers.
+  - Use cases: GCC's C parser (hand-written, essentially LL(1)-like),
+    ANTLR (LL(*) variant).
+
+8.2 LR(0) Parsing
+--------------------------------------------------------------------------------
+  - Rarely used in practice due to excessive conflicts.
+  - Mostly serves as the theoretical foundation for SLR, CLR, and LALR.
+  - Used in academic settings to teach LR parsing fundamentals.
+
+8.3 SLR(1) Parsing
+--------------------------------------------------------------------------------
+  - Small experimental compilers and calculators.
+  - Educational tools for demonstrating LR parsing concepts.
+  - Not commonly used in production due to better alternatives (LALR).
+
+8.4 CLR(1) Parsing
+--------------------------------------------------------------------------------
+  - Language workbenches and research compilers where precision is critical.
+  - Parsing of domain-specific languages (DSLs) with unusual syntax.
+  - Verification tools that require exact grammar analysis.
+  - Rarely used in production due to state explosion, but forms the gold
+    standard for LR parsing.
+
+8.5 LALR(1) Parsing
+--------------------------------------------------------------------------------
+  - Industry standard for parser generators:
+      * Yacc (Yet Another Compiler-Compiler) — Unix tool
+      * GNU Bison — GNU replacement for Yacc
+      * PLY (Python Lex-Yacc)
+      * CUP (Constructor of Useful Parsers) — Java
+      * fsyacc — F#
+  - Widely used in production compilers:
+      * GCC, Clang, and many other C/C++ compilers use Bison
+      * Ruby's YACC-based parser
+      * PHP's parser (generated by Bison)
+      * PostgreSQL's SQL parser
+  - Most practical choice for real-world programming languages.
+
+8.6 Summary of Practical Usage
+--------------------------------------------------------------------------------
+  +------------+-------------------+------------------------------------------+
+  | Technique  | Practical Usage   | Reasoning                                |
+  +------------+-------------------+------------------------------------------+
+  | LL(1)      | Hand-written,     | Simple, fast, good error messages,       |
+  |            | simple languages  | but limited grammar class.               |
+  +------------+-------------------+------------------------------------------+
+  | LR(0)      | Academic only     | Too many conflicts for real use.         |
+  +------------+-------------------+------------------------------------------+
+  | SLR(1)     | Educational       | Better than LR(0), but LALR(1) is        |
+  |            |                   | strictly better with same cost.          |
+  +------------+-------------------+------------------------------------------+
+  | CLR(1)     | Research/         | Most powerful, but state explosion       |
+  |            | verification      | makes it impractical for large grammars. |
+  +------------+-------------------+------------------------------------------+
+  | LALR(1)    | Production        | Best balance of power, table size,       |
+  |            | compilers         | and construction speed.                  |
+  +------------+-------------------+------------------------------------------+
+
+
+================================================================================
+9. CONCLUSION
+================================================================================
+
+This report presented the implementation and analysis of five major parsing
+techniques: LL(1), LR(0), SLR(1), CLR(1), and LALR(1).
+
+Key takeaways:
+--------------------------------------------------------------------------------
+  1. Parsing techniques form a hierarchy of power: LL(1) is the least powerful
+     and CLR(1) the most powerful, with each successive technique accepting a
+     larger class of grammars.
+
+  2. There is a trade-off between parsing power and table size. CLR(1) accepts
+     the most grammars but produces the largest tables, while LR(0) produces
+     the smallest tables but rejects nearly all practical grammars.
+
+  3. LALR(1) strikes the best balance: it has the same compact tables as LR(0)
+     and SLR(1) but near-CLR(1) parsing power, making it the dominant choice
+     for production compilers.
+
+  4. LL(1) remains valuable for hand-written parsers where simplicity, error
+     reporting, and debuggability outweigh grammar class coverage.
+
+  5. All five techniques were successfully implemented in this project. The
+     implementation demonstrates that any of these parsers can be constructed
+     from a formal grammar definition, used to validate input strings, and
+     analyzed for conflicts.
+
+The choice of parsing technique ultimately depends on the requirements of the
+specific application: the complexity of the language, the need for error
+recovery, table size constraints, and the tools available in the development
+ecosystem.
+
+================================================================================
+END OF REPORT
+================================================================================
