@@ -1,0 +1,942 @@
+================================================================================
+            HOW IT WAS MADE — Parsing Technique Analysis Toolkit
+================================================================================
+
+This document describes every file, function, class, and design decision
+in the Parsing Technique Analysis Toolkit. It is structured as follows:
+
+  1.  Project Overview
+  2.  Dependencies / Libraries
+  3.  File-by-File Breakdown (with function signatures)
+  4.  Internal Algorithms (pseudocode-level detail)
+  5.  Data Flow Across the Application
+  6.  Conflict Detection Per Parser Type
+  7.  LALR(1) State Merging in Detail
+  8.  Build / Construction Order
+
+
+================================================================================
+1. PROJECT OVERVIEW
+================================================================================
+
+The Parsing Technique Analysis Toolkit is an educational web application that
+implements five compiler-construction parsing techniques:
+
+  - LL(1)          Top-down, table-driven predictive parser
+  - LR(0)          Bottom-up, zero lookahead (reduce on all terminals)
+  - SLR(1)         Simple LR — LR(0) automaton + FOLLOW-restricted reduce
+  - CLR(1)         Canonical LR — LR(1) items with per-item lookahead
+  - LALR(1)        Look-Ahead LR — CLR(1) states merged by LR(0) core
+
+It is built as a FastAPI web server (Python) with a vanilla JavaScript / CSS
+single-page frontend. The parsing logic is entirely server-side in the
+parsing_toolkit/ package.
+
+------------------------------------------------------------------------------
+1.1 File Tree
+------------------------------------------------------------------------------
+
+  how_it_was_made.txt        <-- this file
+  main.py                    FastAPI web server, endpoints, session state
+  requirements.txt           Python dependencies
+  REPORT.txt                 Theoretical report on all five parsing techniques
+  analysis_output.txt        Educational walkthrough of internal parser behavior
+
+  parsing_toolkit/
+    __init__.py              Package exports
+    grammar.py               Grammar model, Production dataclass
+    first_follow.py          FIRST / FOLLOW set computation
+    lr_items.py              LR(0) / LR(1) items, closure, goto, collections, LALR merge
+    parser_base.py           Abstract base class, Conflict type
+    ll1_parser.py            LL(1) predictive parser implementation
+    lr0_parser.py            LR(0) parser implementation
+    slr1_parser.py           SLR(1) parser (inherits LR0Parser)
+    clr1_parser.py           CLR(1) parser implementation
+    lalr1_parser.py          LALR(1) parser implementation
+    validator.py             Generic LR stack simulation, input tokenization
+    table_formatter.py       Pretty-printing of parsing tables via tabulate
+
+  static/
+    index.html               Dark-mode single-page frontend (8 tabs)
+
+
+================================================================================
+2. DEPENDENCIES / LIBRARIES
+================================================================================
+
+2.1 fastapi  (>=0.104.0)
+  - Function: High-performance Python web framework for building REST APIs.
+  - Used for: All HTTP endpoints (GET/POST), request routing, CORS middleware,
+    static file mounting, auto-generated OpenAPI docs at /docs.
+  - Specific usage in main.py:
+      FastAPI()            — app constructor with title/description/version
+      app.get/post()       — route decorators for 10 endpoints
+      StaticFiles()        — serves static/index.html and assets
+      CORSMiddleware       — allows cross-origin requests from any origin
+
+2.2 uvicorn  (>=0.24.0)
+  - Function: ASGI server that runs the FastAPI application.
+  - Used for: Running the server in main.py's __main__ block on port 8000.
+  - Called as: uvicorn.run(app, host="127.0.0.1", port=8000)
+
+2.3 tabulate  (>=0.9.0)
+  - Function: Formats lists of lists / dicts as grid/pipe/plain text tables.
+  - Used for: Displaying LL(1) parsing tables and LR ACTION/GOTO tables in the
+    /api/parser/table endpoint response.
+  - Called as: tabulate(rows, headers=headers, tablefmt='grid')
+  - Two call sites in table_formatter.py:
+      format_ll1_table()   — M[NonTerminal, Terminal] grid
+      format_lr_table()    — ACTION table + GOTO table grids
+
+2.4 pydantic  (via fastapi)
+  - Function: Data validation using Python type annotations (BaseModel).
+  - Used for: Request body models in main.py:
+      GrammarInput   — { text: str }
+      ParserSelect   — { parser_type: str }
+      ValidateInput  — { input_string: str, parser_type?: str }
+      CompareInput   — { input_string?: str }
+
+2.5 Python Standard Library
+  - os                — file path joining, directory checks for static/ mount
+  - json              — not directly used (FastAPI handles JSON ser/de)
+  - typing            — Optional, Any, Union type hints throughout
+  - abc               — ABC, abstractmethod in parser_base.py
+  - dataclasses       — @dataclass(frozen=True) for Production, LR0Item, LR1Item
+  - collections       — defaultdict in ll1_parser.py
+  - from __future__   — annotations everywhere for delayed-evaluation type hints
+
+
+================================================================================
+3. FILE-BY-FILE BREAKDOWN (with function signatures)
+================================================================================
+
+------------------------------------------------------------------------------
+3.1 parsing_toolkit/grammar.py  (119 lines)
+------------------------------------------------------------------------------
+Purpose: Defines the data model for context-free grammars in BNF notation.
+
+Classes & Functions:
+
+  @dataclass(frozen=True)
+  class Production:
+      lhs: str                                    # Left-hand side non-terminal
+      rhs: tuple[str, ...]                        # Right-hand side symbols
+      def __str__() -> str                        # "E → E + T" or "A → ε"
+      def __len__() -> int                        # len(rhs), 0 for epsilon
+
+  class Grammar:
+      def __init__(self)
+          self.productions: list[Production]
+          self.terminals: set[str]
+          self.non_terminals: set[str]
+          self.start_symbol: str
+          self.epsilon: str = 'ε'
+
+      def load_from_text(text: str) -> None
+          Parses BNF text (supports -> and → arrows, | alternatives,
+          # comments, ε/e/#/epsilon/EPSILON as epsilon). Automatically
+          identifies start symbol as first production's LHS.
+
+      def _identify_symbols() -> None
+          Populates self.terminals and self.non_terminals. All LHS symbols
+          are non-terminals. All RHS symbols not in non_terminals and not
+          epsilon symbols are terminals.
+
+      def get_augmented_grammar() -> Grammar
+          Returns a NEW Grammar with S' → S inserted at index 0. Used by
+          all LR parsers (not by LL(1)). The augmented grammar has one
+          extra non-terminal (S') and one extra production.
+
+      def is_terminal(symbol: str) -> bool
+      def is_non_terminal(symbol: str) -> bool
+      def is_epsilon_prod(prod: Production) -> bool
+      def get_productions_for(lhs: str) -> list[Production]
+      def get_all_symbols() -> set[str]
+      def to_lines() -> list[str]
+      def __str__() -> str
+
+  Module-level constants:
+      EPSILON_SYMBOLS = {'ε', 'e', '#', 'epsilon', 'EPSILON'}
+      END_MARKER = '$'
+
+------------------------------------------------------------------------------
+3.2 parsing_toolkit/first_follow.py  (144 lines)
+------------------------------------------------------------------------------
+Purpose: Computes FIRST and FOLLOW sets for arbitrary CFGs using fixed-point
+iteration (handles left-recursive grammars without infinite loops).
+
+Functions:
+
+  def first_of_string(
+      symbols: tuple[str, ...],
+      first_sets: dict[str, set[str]],
+      epsilon: str = 'ε',
+  ) -> set[str]
+      Computes FIRST(X1 X2 ... Xn) for a sequence of symbols.
+      Algorithm:
+        1. For each Xi in order:
+           a. Add FIRST(Xi) - {ε} to result.
+           b. If ε ∉ FIRST(Xi), stop (not all nullable).
+        2. If all symbols are nullable, add ε to result.
+      Used by: compute_first(), LL(1) table building, LR(1) closure.
+
+  def compute_first(grammar: Grammar) -> dict[str, set[str]]
+      Fixed-point iteration over all productions.
+      1. Initialize: FIRST[terminal] = {terminal}, FIRST[NT] = {}.
+      2. For each production A → X1...Xk:
+         Add first_of_string(X1...Xk) to FIRST[A].
+      3. Repeat until no changes.
+      Convergence: O(n · |P|) iterations in worst case, where n = |non-terminals|.
+
+  def compute_follow(
+      grammar: Grammar,
+      first_sets: dict[str, set[str]],
+  ) -> dict[str, set[str]]
+      Fixed-point iteration over all productions.
+      1. Initialize: FOLLOW[start] = {$}, others empty.
+      2. For each production A → α B β:
+         a. Add FIRST(β) - {ε} to FOLLOW(B).
+         b. If ε ∈ FIRST(β), add FOLLOW(A) to FOLLOW(B).
+      3. Repeat until no changes.
+
+  def print_sets(
+      grammar: Grammar,
+      first_sets: dict[str, set[str]],
+      follow_sets: dict[str, set[str]],
+  ) -> list[str]
+      Formats FIRST and FOLLOW sets into human-readable lines.
+      Returned via /api/grammar/first-follow endpoint.
+
+------------------------------------------------------------------------------
+3.3 parsing_toolkit/lr_items.py  (369 lines)
+------------------------------------------------------------------------------
+Purpose: Core LR item data structures and canonical collection builders.
+This is the most algorithmically dense file in the project.
+
+Classes:
+
+  @dataclass(frozen=True)
+  class LR0Item:
+      production: Production
+      dot: int                       # 0..len(rhs), position of the ·
+      def is_reduce_item -> bool     # dot at end → reduce
+      def symbol_after_dot -> Optional[str]  # symbol after ·, or None
+      def advanced() -> LR0Item      # new item with dot+1
+      def __str__() -> str           # "E → E · + T"
+
+  @dataclass(frozen=True)
+  class LR1Item:
+      production: Production
+      dot: int
+      lookahead: str                 # a single terminal (or $)
+      def is_reduce_item -> bool
+      def symbol_after_dot -> Optional[str]
+      def advanced() -> LR1Item
+      def core -> LR0Item            # strips lookahead → LR0Item
+      def __str__() -> str           # "[E → E · + T, $]"
+
+LR(0) functions:
+
+  def lr0_closure(items: set[LR0Item], grammar: Grammar) -> set[LR0Item]
+      CLOSURE(I) = I ∪ { [B → ·γ] | [A → α·Bβ] ∈ CLOSURE(I), B → γ ∈ P }
+      Worklist algorithm: start with input items, pop from queue, for each
+      non-terminal after dot, add all its productions with dot=0.
+
+  def lr0_goto(items: set[LR0Item], symbol: str, grammar: Grammar) -> set[LR0Item]
+      GOTO(I, X) = CLOSURE({ [A → αX·β] | [A → α·Xβ] ∈ I })
+
+  def build_lr0_collection(
+      grammar: Grammar,
+  ) -> tuple[list[set[LR0Item]], dict[tuple[int, str], int]]
+      Builds the full LR(0) canonical collection.
+      1. Start state = CLOSURE({[S' → ·S]}).
+      2. For each state and each symbol after a dot:
+         Compute GOTO(state, sym). If new (by frozenset comparison), add to list.
+      3. Returns (states_list, goto_map).
+      goto_map maps (state_id, symbol) → next_state_id.
+
+LR(1) functions:
+
+  def lr1_closure(
+      items: set[LR1Item],
+      grammar: Grammar,
+      first_sets: dict[str, set[str]],
+  ) -> set[LR1Item]
+      Same as LR(0) closure BUT lookahead propagation:
+      For [A → α·Bβ, a], for each b ∈ FIRST(βa), add [B → ·γ, b].
+      The "βa" computation (remaining RHS + incoming lookahead) is the
+      defining feature of LR(1).
+
+  def lr1_goto(
+      items: set[LR1Item],
+      symbol: str,
+      grammar: Grammar,
+      first_sets: dict[str, set[str]],
+  ) -> set[LR1Item]
+
+  def build_lr1_collection(
+      grammar: Grammar,
+      first_sets: dict[str, set[str]],
+  ) -> tuple[list[set[LR1Item]], dict[tuple[int, str], int]]
+      Same worklist pattern as LR(0) but with LR(1) items.
+      Produces more states than LR(0) due to lookahead splitting.
+
+LALR(1) functions:
+
+  def lr0_collection_to_lalr(
+      lr1_states: list[set[LR1Item]],
+      lr1_goto_map: dict[tuple[int, str], int],
+  ) -> tuple[list[set[LR1Item]], dict[tuple[int, str], int]]
+      Merges LR(1) states by LR(0) core. See Section 7 for full detail.
+      1. Group state IDs by frozenset of LR0Item cores.
+      2. For each group, merge lookaheads (union) for each LR(0) item.
+      3. Build new state list from merged items.
+      4. Remap GOTO transitions from old state IDs to new merged IDs.
+
+------------------------------------------------------------------------------
+3.4 parsing_toolkit/parser_base.py  (54 lines)
+------------------------------------------------------------------------------
+Purpose: Abstract interface for all five parser types + Conflict data class.
+
+Classes:
+
+  class Conflict:
+      conflict_type: str       # 'Shift/Reduce', 'Reduce/Reduce', 'First/First', 'First/Follow'
+      location: str            # e.g. "State 3, terminal '+'"
+      description: str         # Human-readable conflict details
+      def __str__() -> str
+
+  class ParserBase(ABC):
+      grammar: Grammar
+      action_table: dict[tuple[int, str], str]   # (state, terminal) → action
+      goto_table: dict[tuple[int, str], int]     # (state, NT) → next state
+      conflicts: list[Conflict]
+      _built: bool
+
+      @property
+      def parser_type(self) -> str               # abstract
+
+      def build_tables(self) -> None             # abstract
+      def get_action(state, terminal) -> Optional[str]
+      def get_goto(state, non_terminal) -> Optional[int]
+      def get_states() -> list[str]              # default: empty
+      def get_state_count() -> int               # default: 0
+
+------------------------------------------------------------------------------
+3.5 parsing_toolkit/ll1_parser.py  (130 lines)
+------------------------------------------------------------------------------
+Purpose: LL(1) predictive parser implementation.
+
+class LL1Parser(ParserBase):
+    def __init__(self, grammar: Grammar)
+        Overrides action_table type: dict[tuple[str, str], str] — keys are
+        (non_terminal, terminal) instead of (state, terminal).
+        Also stores parsing_table: dict[tuple[str, str], int] mapping
+        (NT, terminal) → production index.
+
+    def build_tables(self) -> None
+        1. Compute FIRST and FOLLOW sets via compute_first(), compute_follow().
+        2. For each production A → α:
+           a. For each t ∈ FIRST(α) - {ε}: set M[A, t] = prod_idx.
+              If already set → First/First conflict.
+           b. If ε ∈ FIRST(α): for each t ∈ FOLLOW(A): set M[A, t] = prod_idx.
+              If already set → First/Follow conflict.
+        3. Copy parsing_table to action_table as "r{idx}" strings.
+
+    def validate(tokens: list[str]) -> tuple[bool, list[str]]
+        Standard LL(1) stack algorithm:
+        - Stack starts as [$, start_symbol].
+        - While stack not empty:
+            If top == input → match, advance.
+            If top is NT → consult action_table, push RHS in reverse.
+            If top == $ and input == $ → accept.
+
+------------------------------------------------------------------------------
+3.6 parsing_toolkit/lr0_parser.py  (112 lines)
+------------------------------------------------------------------------------
+Purpose: LR(0) parser — the foundation for SLR(1).
+
+class LR0Parser(ParserBase):
+    def __init__(self, grammar: Grammar)
+        self._states: list[set[LR0Item]]
+        self._goto_map: dict[tuple[int, str], int]
+
+    def _build_collection(self) -> None
+        Delegates to build_lr0_collection() in lr_items.py.
+
+    def _find_production_index(prod: Production) -> int
+        Linear scan for index of a production in grammar.productions.
+
+    def build_tables(self) -> None
+        1. Build LR(0) canonical collection.
+        2. For each state, for each item:
+           - Reduce item (dot at end):
+               If S' → S·: ACTION[state, $] = acc.
+               Else: ACTION[state, t] = r{idx} for ALL terminals.  ← LR(0) key
+           - Shift item (terminal after dot):
+               ACTION[state, sym] = s{next_state}.
+           - Non-terminal after dot:
+               GOTO[state, sym] = next_state.
+        3. Conflict detection: if multiple actions for same (state, t):
+           - shift + reduce → Shift/Reduce
+           - two+ reduces → Reduce/Reduce
+
+    def get_states_display() -> list[str]
+    def get_state_count() -> int
+
+------------------------------------------------------------------------------
+3.7 parsing_toolkit/slr1_parser.py  (104 lines)
+------------------------------------------------------------------------------
+Purpose: SLR(1) parser — inherits LR(0) automaton, adds FOLLOW filtering.
+
+class SLR1Parser(LR0Parser):
+    Key design: Inherits _build_collection() from LR0Parser without
+    overriding — the LR(0) states are identical. Only build_tables()
+    is overridden.
+
+    def build_tables(self) -> None
+        1. Call inherited _build_collection() → same LR(0) states.
+        2. Compute FIRST and FOLLOW fresh via compute_first/compute_follow.
+        3. Same table-building loop as LR(0), EXCEPT:
+           - Reduce A → α placed ONLY on terminals in FOLLOW(A), not all.
+        4. Same conflict detection logic.
+
+------------------------------------------------------------------------------
+3.8 parsing_toolkit/clr1_parser.py  (115 lines)
+------------------------------------------------------------------------------
+Purpose: CLR(1) parser — LR(1) items with per-item lookahead.
+
+class CLR1Parser(ParserBase):
+    (Does NOT inherit LR0Parser — has its own _states of LR1Item sets.)
+
+    def _build_collection(self) -> None
+        Compute FIRST, then build_lr1_collection() from lr_items.py.
+
+    def build_tables(self) -> None
+        1. Build LR(1) collection (usually more states than LR(0)).
+        2. For each state, for each item:
+           - Reduce: place only on the item's specific lookahead terminal.
+           - Shift: same as LR(0).
+           - GOTO: same.
+        3. Conflict detection: same pattern, but much more precise due to
+           lookahead granularity.
+
+------------------------------------------------------------------------------
+3.9 parsing_toolkit/lalr1_parser.py  (125 lines)
+------------------------------------------------------------------------------
+Purpose: LALR(1) parser — CLR(1) build + core merging.
+
+class LALR1Parser(ParserBase):
+    def _build_collection(self) -> None
+        1. Build full LR(1) collection via build_lr1_collection().
+        2. Merge via lr0_collection_to_lalr() → same state count as LR(0).
+
+    def build_tables(self) -> None
+        Same pattern as CLR(1) but on merged states.
+        Reduce actions use the merged (unioned) lookaheads.
+
+    def get_states_display() -> list[str]
+        Shows merged lookaheads grouped by LR(0) core item.
+        E.g., "E → T ·  [$, +]" means the lookaheads {$, +} were merged
+        from two or more CLR(1) states.
+
+------------------------------------------------------------------------------
+3.10 parsing_toolkit/validator.py  (165 lines)
+------------------------------------------------------------------------------
+Purpose: Tokenization and generic LR stack simulation for all LR parsers.
+
+Types:
+
+  @dataclass
+  class ParseStep:
+      step: int
+      stack: str
+      remaining_input: str
+      action: str
+
+  class ParsingTrace:
+      steps: list[ParseStep]
+      accepted: bool
+      def to_lines() -> list[str]
+
+Functions:
+
+  def tokenize_input(input_str: str) -> list[str]
+      If input contains spaces → split by spaces.
+      Else → split into individual characters.
+      Empty input → empty list.
+
+  def simulate_parsing(
+      grammar: Grammar,
+      action_table: dict,
+      goto_table: dict,
+      parser_type: str,
+      tokens: list[str],
+  ) -> ParsingTrace
+      Generic LR stack machine (works for LR(0), SLR(1), CLR(1), LALR(1)):
+      1. Initialize stack = [0], input = tokens + [$].
+      2. Loop:
+         a. state = stack[-1], token = input[ip].
+         b. action = action_table[(state, token)].
+         c. If None → error, reject.
+         d. If 'acc' → accept.
+         e. If 'sN' → push token + state N, advance input.
+         f. If 'rN' → pop 2*|rhs| elements, lookup GOTO, push LHS + goto_state.
+      3. Record each step in ParsingTrace.
+
+------------------------------------------------------------------------------
+3.11 parsing_toolkit/table_formatter.py  (110 lines)
+------------------------------------------------------------------------------
+Purpose: Human-readable table display for all parser types.
+
+Functions:
+
+  def format_grammar(grammar: Grammar) -> list[str]
+      Delegates to grammar.to_lines().
+
+  def format_first_follow(first_sets, follow_sets) -> list[str]
+
+  def format_ll1_table(
+      grammar: Grammar,
+      parsing_table: dict[tuple[str, str], int],
+  ) -> str
+      Rows = non-terminals, cols = terminals + $.
+      Uses tabulate with grid format.
+
+  def format_lr_table(
+      grammar: Grammar,
+      action_table: dict,
+      goto_table: dict,
+      num_states: int,
+  ) -> str
+      Separate ACTION grid (rows=states, cols=terminals+$) and GOTO grid
+      (rows=states, cols=non-terminals minus start symbol).
+
+  def format_conflicts(conflicts: list) -> list[str]
+      Table with Type, Location, Description columns.
+
+  def format_trace(trace_lines, accepted) -> list[str]
+  def format_lr_states(states_display) -> list[str]
+
+------------------------------------------------------------------------------
+3.12 main.py  (358 lines)
+------------------------------------------------------------------------------
+Purpose: FastAPI web server, session management, and 10 API endpoints.
+
+Session State:
+
+  class SessionState:
+      grammar: Optional[Grammar]
+      augmented_grammar: Optional[Grammar]
+      first_sets / follow_sets: Optional[dict]
+      selected_parser_type: Optional[str]
+      parser: Optional
+
+      def load_grammar(text: str) -> str
+          Creates Grammar, augmented grammar, computes FIRST/FOLLOW.
+          Clears any previously selected parser.
+
+      def build_parser(parser_type: str) -> str
+          Factory pattern: maps 'LL(1)'/'LR(0)'/'SLR(1)'/'CLR(1)'/'LALR(1)'
+          to the appropriate parser class. Calls build_tables().
+          Returns summary: "{type} built: {N} states, {M} conflict(s)"
+
+API Endpoints:
+
+  GET  /                              Serves static/index.html
+  POST /api/grammar/load              Load grammar from BNF text
+  GET  /api/grammar                   Get current grammar details
+  GET  /api/grammar/first-follow       Get FIRST/FOLLOW sets
+  POST /api/parser/build              Build parser of given type
+  GET  /api/parser/table              Get formatted parsing table
+  GET  /api/parser/states             Get LR item sets per state
+  GET  /api/parser/conflicts          Get conflict list
+  POST /api/parser/validate           Validate an input string
+  POST /api/parser/compare            Compare all 5 parsers on a grammar/input
+  POST /api/save                      Save analysis text to file
+
+------------------------------------------------------------------------------
+3.13 static/index.html  (727 lines)
+------------------------------------------------------------------------------
+Purpose: Single-page dark-mode UI. Vanilla HTML/CSS/JavaScript with no
+frameworks or build tools. Tabs:
+
+  Grammar       — BNF text editor, load button, display productions/symbols
+  FIRST/FOLLOW  — Shows computed FIRST and FOLLOW sets
+  Parser        — Dropdown to select parser type, build button, result summary
+  Table         — Renders the parsing table (ACTION/GOTO or M)
+  States        — Lists LR item sets per state (for LR parsers)
+  Conflicts     — Table of detected conflicts
+  Validate      — Input string field, validate button, step-by-step trace
+  Compare       — Runs all 5 parsers side-by-side, shows state/conflict counts
+
+All communication with the backend via fetch() calls to the /api/* endpoints.
+
+
+================================================================================
+4. INTERNAL ALGORITHMS (pseudocode-level detail)
+================================================================================
+
+------------------------------------------------------------------------------
+4.1 FIRST Set Computation (fixed-point)
+------------------------------------------------------------------------------
+
+  Input: Grammar G
+  Output: FIRST sets for all symbols
+
+  For each terminal t:  FIRST[t] = {t}
+  For each non-terminal A: FIRST[A] = {}
+  FIRST[$] = {$}
+
+  repeat until no changes:
+    for each production A → X1 X2 ... Xk:
+      all_nullable = true
+      for Xi in [X1, X2, ..., Xk]:
+        if Xi is epsilon-symbol: continue
+        FIRST[A] ∪= FIRST[Xi] - {ε}
+        if ε ∉ FIRST[Xi]:
+          all_nullable = false
+          break
+      if all_nullable:
+        FIRST[A] ∪= {ε}
+
+  For left-recursive grammars (e.g., E → E + T), the fixed-point
+  correctly converges: FIRST[E] grows from {} to {id} to {id, (} over
+  multiple iterations until no new terminals are added.
+
+------------------------------------------------------------------------------
+4.2 FOLLOW Set Computation (fixed-point)
+------------------------------------------------------------------------------
+
+  Input: Grammar G, FIRST sets
+  Output: FOLLOW sets for all non-terminals
+
+  FOLLOW[S] = {$}
+  For all other NTs: FOLLOW[NT] = {}
+
+  repeat until no changes:
+    for each production A → X1 X2 ... Xk:
+      for i = 0 to k-1:
+        B = Xi
+        if B is not a non-terminal: continue
+        β = Xi+1 ... Xk           // remaining RHS after B
+        FIRST_β = first_of_string(β)
+        FOLLOW[B] ∪= FIRST_β - {ε}
+        if ε ∈ FIRST_β:
+          FOLLOW[B] ∪= FOLLOW[A]
+
+------------------------------------------------------------------------------
+4.3 LR(0) CLOSURE
+------------------------------------------------------------------------------
+
+  Input: Set of LR0Items I, Grammar G
+  Output: CLOSURE(I)
+
+  closure = I
+  queue = list(I)   // worklist
+
+  while queue not empty:
+    item = queue.pop()
+    if item has symbol B after dot and B is non-terminal:
+      for each production B → γ in G:
+        new_item = LR0Item(production=B→γ, dot=0)
+        if new_item not in closure:
+          closure.add(new_item)
+          queue.push(new_item)
+
+  return closure
+
+------------------------------------------------------------------------------
+4.4 LR(1) CLOSURE (with lookahead propagation)
+------------------------------------------------------------------------------
+
+  Input: Set of LR1Items I, Grammar G, FIRST sets
+  Output: CLOSURE(I)
+
+  closure = I
+  queue = list(I)
+
+  while queue not empty:
+    item = queue.pop()
+    if item has symbol B after dot and B is non-terminal:
+      β = item.production.rhs[item.dot+1:]   // remaining after B
+      βa = β + (item.lookahead,)             // append the lookahead
+      lookaheads = FIRST(βa) - {ε}
+      if lookaheads empty: lookaheads = {item.lookahead}
+      for each production B → γ in G:
+        for each la in lookaheads:
+          new_item = LR1Item(production=B→γ, dot=0, lookahead=la)
+          if new_item not in closure:
+            closure.add(new_item)
+            queue.push(new_item)
+
+  return closure
+
+  The critical difference from LR(0): lookaheads are propagated through
+  the "βa" computation. Two items with the same LR(0) core but different
+  lookaheads are DISTINCT LR(1) items, leading to state splitting.
+
+------------------------------------------------------------------------------
+4.5 LR Canonical Collection (worklist algorithm)
+------------------------------------------------------------------------------
+
+  Used by both build_lr0_collection and build_lr1_collection.
+
+  start_state = CLOSURE({initial_item})       // [S' → ·S] or [S' → ·S, $]
+  states = [start_state]
+  state_keys = {frozenset(start_state): 0}
+  goto_map = {}
+
+  i = 0
+  while i < len(states):
+    symbols = set of all symbols after a dot in states[i]
+    for each symbol X in symbols:
+      new_state = GOTO(states[i], X)
+      if new_state is empty: continue
+      key = frozenset(new_state)
+      if key not in state_keys:
+        state_keys[key] = len(states)
+        states.append(new_state)
+      goto_map[(i, X)] = state_keys[key]
+    i += 1
+
+  return states, goto_map
+
+------------------------------------------------------------------------------
+4.6 Table Building (shared pattern across all LR parsers)
+------------------------------------------------------------------------------
+
+  For each state_id, state in states:
+    action_map = {}    // terminal → list of action strings
+
+    for each item in state:
+      if item is reduce item (dot at end):
+        if production is S' → S: action_map[$].append('acc')
+        else:
+          // Determine terminals for reduce:
+          // LR(0):  all_terminals
+          // SLR(1): FOLLOW(lhs)
+          // CLR(1): {item.lookahead}
+          // LALR(1): {item.lookahead}  (already merged)
+          for each t in applicable_terminals:
+            action_map[t].append(f"r{prod_idx}")
+
+      else (shift or goto item):
+        sym = item.symbol_after_dot
+        if sym is terminal:
+          action_map[sym].append(f"s{goto_state}")
+        if sym is non-terminal:
+          goto_table[(state_id, sym)] = goto_state
+
+    // Conflict detection
+    for each (terminal, action_list) in action_map:
+      if len(set(action_list)) > 1:
+        if has shift AND has reduce → Shift/Reduce conflict
+        if has 2+ reduces → Reduce/Reduce conflict
+      action_table[(state_id, terminal)] = action_list[0]  // first wins
+
+
+================================================================================
+5. DATA FLOW ACROSS THE APPLICATION
+================================================================================
+
+A typical user workflow:
+
+  1. USER enters BNF grammar text in the Grammar tab
+       ↓
+  2. POST /api/grammar/load → SessionState.load_grammar(text)
+       ↓
+     Grammar.load_from_text() → parses BNF into Production list
+     Grammar._identify_symbols() → classifies terminals vs non-terminals
+     Grammar.get_augmented_grammar() → creates S' grammar copy
+     compute_first() → FIRST sets for all symbols
+     compute_follow() → FOLLOW sets for all non-terminals
+       ↓
+  3. USER views FIRST/FOLLOW tab → GET /api/grammar/first-follow
+       ↓
+     Returns formatted strings + structured JSON of both sets
+
+  4. USER selects "SLR(1)" and clicks Build in Parser tab
+       ↓
+  5. POST /api/parser/build → SessionState.build_parser("SLR(1)")
+       ↓
+     SLR1Parser(augmented_grammar) is constructed
+     SLR1Parser.build_tables():
+       → inherited LR0Parser._build_collection()
+         → build_lr0_collection() in lr_items.py
+           → lr0_closure(), lr0_goto() for each state
+       → compute_first(), compute_follow() on augmented grammar
+       → table-building loop with FOLLOW-restricted reduce
+     Returns: "SLR(1) built: 12 states, 0 conflict(s)"
+       ↓
+  6. USER views Table tab → GET /api/parser/table
+       ↓
+     format_lr_table() → tabulate renders ACTION + GOTO grids
+
+  7. USER goes to Validate tab, enters "id + id * id", clicks Validate
+       ↓
+  8. POST /api/parser/validate → tokenize_input("id + id * id")
+       ↓
+     simulate_parsing() runs the LR stack simulation using SLR(1)'s
+     action_table and goto_table
+       ↓
+     Returns step-by-step trace + accepted/rejected
+
+  9. USER goes to Compare tab, clicks Compare
+       ↓
+ 10. POST /api/parser/compare
+       ↓
+     Loops through all 5 parser types:
+       For each: build_parser() → build_tables() → record states/conflicts
+       Optionally validate input string against each
+       Handles exceptions gracefully per parser type
+       ↓
+     Returns JSON array with side-by-side results
+
+
+================================================================================
+6. CONFLICT DETECTION PER PARSER TYPE
+================================================================================
+
+LL(1) — Two conflict types:
+
+  First/First:
+    Triggered when two productions for the same non-terminal have overlapping
+    FIRST sets. E.g., for E → T + E | T, both productions have FIRST = {id, (}.
+    Detection: when filling M[E, id], the second production tries to overwrite
+    an existing entry.
+
+  First/Follow:
+    Triggered when a nullable production's FIRST set overlaps with the FOLLOW
+    set of the left-hand side. E.g., A → ε with M[A, b] being filled by both
+    FIRST(ε) = {ε} (which triggers the FOLLOW branch) and another production's
+    FIRST set. Detection: when filling M[A, t] from a nullable production's
+    FOLLOW loop, the cell already has a production from FIRST of another
+    production.
+
+LR parsers — Two conflict types:
+
+  Shift/Reduce (S/R):
+    A state has both a shift item (A → α·aβ) and a reduce item (B → γ·)
+    for the same terminal a. Detection: action_map[t] contains both "sN" and "rN".
+
+  Reduce/Reduce (R/R):
+    A state has two different reduce items for the same terminal.
+    Detection: action_map[t] contains two or more "rN" entries.
+
+  Per-parser frequency:
+    LR(0):   Most conflicts — reduces on ALL terminals create many S/R.
+    SLR(1):  Fewer conflicts — FOLLOW restricts reduces to valid contexts.
+    CLR(1):  Fewest (zero for LR(1) grammars) — per-item lookahead is exact.
+    LALR(1): Same as CLR(1) for S/R; may introduce new R/R via state merging.
+
+
+================================================================================
+7. LALR(1) STATE MERGING IN DETAIL
+================================================================================
+
+LALR(1) construction in this toolkit:
+
+  Step 1: Build the full LR(1) collection.
+    For the expression grammar E → E + T | T, T → T * F | F, F → (E) | id:
+    CLR(1) produces 22 states (with full lookahead splitting).
+
+  Step 2: Group states by LR(0) core.
+    Each LR(1) state is a set of LR1Items. The "core" of a state is the
+    set of LR0Items obtained by stripping the lookahead from each LR1Item.
+    States that differ ONLY in lookaheads share the same core and are merged.
+
+    Example — two CLR(1) states that would be merged:
+      State A: { [E → T·, $], [T → T· * F, $/+], ... }
+      State B: { [E → T·, +], [T → T· * F, $/+], ... }
+      Both have the same core: { [E → T·], [T → T· * F], ... }
+      After merge → { [E → T·, $/+], [T → T· * F, $/+], ... }
+
+  Step 3: Merge lookaheads.
+    For each LR(0) core item, collect the union of all lookaheads from all
+    states in the group. Create new LR1Items with merged lookaheads.
+
+  Step 4: Remap GOTO.
+    Build old_state_id → new_state_id mapping.
+    For each entry (old_src, sym) → old_dst in the LR(1) goto_map:
+      Replace old_src → new_src, old_dst → new_dst.
+
+  Result: 22 CLR(1) states → 12 LALR(1) states (same count as LR(0)/SLR(1)).
+
+  Risk: Reduce/Reduce conflicts can be introduced by merging.
+    Example: State A has [A → α·, a] and State B has [B → β·, b].
+    If A and B share the same core, they merge to:
+      Merged: [A → α·, a/b] and [B → β·, a/b]
+    Now ACTION[merged_state, a] has two reduces: r(A→α) and r(B→β) → R/R conflict.
+
+  Shift/Reduce conflicts are NEVER introduced by LALR merging — if a shift
+  action exists on a terminal, it exists in all states with the same core,
+  and merging does not change that.
+
+  Implementation in lr0_collection_to_lalr() in lr_items.py:
+    - core_to_states: dict[frozenset[LR0Item], list[int]]
+      Groups state IDs by frozenset of their LR0Item cores.
+    - lookahead_map: dict[(lhs, rhs_tuple, dot), set[str]]
+      For each core, collects all lookaheads across states.
+    - New LR1Items are created with merged lookaheads.
+    - old_to_new remapping applied to all goto_map entries.
+
+
+================================================================================
+8. BUILD / CONSTRUCTION ORDER
+================================================================================
+
+The project was built in layers, bottom-up:
+
+  Layer 1 — Grammar Model (grammar.py)
+    First class written. Defines how BNF text is parsed into structured
+    productions. Establishes the epsilon convention and symbol classification.
+
+  Layer 2 — FIRST/FOLLOW (first_follow.py)
+    Computes the fundamental set operations needed by LL(1) and LR parsers.
+    Fixed-point iteration chosen over recursive-descent to handle left-
+    recursive grammars without special-case handling.
+
+  Layer 3 — LR Items (lr_items.py)
+    The most algorithmically involved layer. Implements CLOSURE and GOTO
+    for both LR(0) and LR(1), the worklist-based collection builders, and
+    the LALR merging algorithm. All four LR parsers depend on this file.
+
+  Layer 4 — Parser Base & Conflict (parser_base.py)
+    Abstract interface established to ensure all five parsers share a common
+    contract (build_tables, action_table, goto_table, conflicts).
+
+  Layer 5 — Individual Parsers (ll1_parser.py, lr0_parser.py, ...)
+    Each parser class written independently, implementing build_tables()
+    with the specific table-construction rules for that technique.
+    SLR1Parser inherits from LR0Parser (reuses state generation).
+    CLR1Parser and LALR1Parser are standalone (LR1Item-based).
+
+  Layer 6 — Validator (validator.py)
+    Generic LR simulator written last among the parsing module, after all
+    parsers were working. Designed as a single function that reads any
+    parser's action_table/goto_table, making it reusable across all four
+    LR variants. The LL(1) parser has its own validate() method since
+    LL(1) uses a different stack algorithm.
+
+  Layer 7 — Table Formatting (table_formatter.py)
+    Utility layer using external library tabulate for pretty display.
+
+  Layer 8 — Web Server (main.py)
+    FastAPI application wrapping SessionState around the parsing toolkit.
+    Endpoints map directly to SessionState methods. CORS enabled for
+    development. Demo grammar auto-loaded on startup.
+
+  Layer 9 — Frontend (static/index.html)
+    Single HTML file with embedded CSS and JavaScript. Dark theme,
+    8 interactive tabs. Each tab makes fetch() calls to the /api/*
+    endpoints and renders results as HTML tables, lists, or pre-formatted
+    text. No framework, no build step.
+
+  Layer 10 — Documentation (REPORT.txt, analysis_output.txt)
+    Theoretical report and educational walkthrough written last to
+    document the project's findings.
+
+===============================================================================
+END OF how_it_was_made.txt
+===============================================================================
